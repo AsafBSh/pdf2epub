@@ -6,8 +6,14 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .convert import ConvertOptions, convert
 from .kobo import copy_to_kobo, find_kobo_drives, validate_drive
+
+
+def convert(*args, **kwargs):
+    """Load the converter (PyMuPDF, Pillow) only when a PDF is converted."""
+    from .convert import convert as real_convert
+
+    return real_convert(*args, **kwargs)
 
 
 def default_output_dir():
@@ -124,6 +130,8 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
+    from .convert import ConvertOptions
+
     options = ConvertOptions(**{name: getattr(args, name) for name in ConvertOptions.__dataclass_fields__})
 
     def progress(done, total, message):

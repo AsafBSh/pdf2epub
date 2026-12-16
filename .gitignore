@@ -1,0 +1,14 @@
+# Large or downloaded data
+tessdata/
+books/
+dictionaries/
+out/
+*.kepub.epub
+*.epub
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+# Windows build output
+build/
+dist/

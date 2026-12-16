@@ -13,12 +13,8 @@ import tkinter as tk
 from tkinter import filedialog
 
 import customtkinter as ctk
-from PIL import Image, ImageOps
-import pymupdf
 
 from .cli import default_output_dir, folder_pdfs
-from .convert import ConvertOptions, convert
-from .extract import PageEvidence, classify_page
 from .kobo import copy_to_kobo, drive_label, find_kobo_drives, validate_drive
 from .ocr import find_tesseract, installed_languages, language_name
 
@@ -28,6 +24,7 @@ DIRECTION = {"Auto": "auto", "Right-to-left": "rtl", "Left-to-right": "ltr"}
 APPEARANCE = {"System": "system", "Light": "light", "Dark": "dark"}
 KINDS = {"reflow": "Text", "image": "Picture", "scanned": "Scan (OCR)"}
 NO_KOBO = "No Kobo found"
+STARTUP_DELAY_MS = 50  # Tesseract and Kobo checks wait this long after the window opens.
 
 THUMB_WIDTH = 132
 CARD_THUMB_WIDTH = 40
@@ -54,6 +51,13 @@ BADGE = {"Text": ("#dcfce7", "#14532d"), "Picture": ("#fef3c7", "#78350f"),
 
 class Cancelled(Exception):
     """Stop the batch at a converter callback."""
+
+
+def convert(*args, **kwargs):
+    """Load the converter (PyMuPDF) on the worker thread, at the first conversion."""
+    from .convert import convert as real_convert
+
+    return real_convert(*args, **kwargs)
 
 
 def run_batch(files, output, options, drive, events, cancel, pages=None, idle=None):
@@ -110,6 +114,8 @@ def run_batch(files, output, options, drive, events, cancel, pages=None, idle=No
 
 
 def _image(pixmap):
+    from PIL import Image
+
     return Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
 
 
@@ -118,6 +124,10 @@ def render_thumbnail(page, width, evidence=None):
 
     Refuses pages with oversized embedded images, as the converter does.
     """
+    import pymupdf
+
+    from .extract import PageEvidence
+
     (evidence or PageEvidence(page)).check_decode_sizes()
     scale = 2 * width / max(page.rect.width, 1)
     return _image(page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False))
@@ -125,6 +135,8 @@ def render_thumbnail(page, width, evidence=None):
 
 def page_kind(page, evidence=None):
     """What Auto layout will do with the page, for the tag under its thumbnail."""
+    from .extract import PageEvidence, classify_page
+
     evidence = evidence or PageEvidence(page)
     try:
         # The table search inside classify_page can take many seconds on dense drawings,
@@ -138,6 +150,8 @@ def page_kind(page, evidence=None):
 
 def eink(image):
     """Show a rendered book page as grey ink on e-paper."""
+    from PIL import ImageOps
+
     return ImageOps.colorize(image.convert("L"), black=INK, white=PAPER)
 
 
@@ -223,6 +237,8 @@ class MediaWorker:
                 self.events.put(("log", f"Thumbnails failed ({type(error).__name__})."))
 
     def _cover(self, path):
+        import pymupdf
+
         try:
             with pymupdf.open(path) as document:
                 total = document.page_count
@@ -233,6 +249,8 @@ class MediaWorker:
         self.events.put(("cover", path, image, total, None))
 
     def _thumbnails(self, path, first, count, token):
+        import pymupdf
+
         try:
             document = pymupdf.open(path)
         except Exception as error:
@@ -258,6 +276,8 @@ class MediaWorker:
 
     def _preview(self, book, index, token):
         # The Kobo reads CSS that MuPDF does not know; keep MuPDF's notes off the console.
+        import pymupdf
+
         display = pymupdf.TOOLS.mupdf_display_errors()
         pymupdf.TOOLS.mupdf_display_errors(False)
         try:
@@ -266,6 +286,8 @@ class MediaWorker:
             pymupdf.TOOLS.mupdf_display_errors(display)
 
     def _render_preview(self, book, index, token):
+        import pymupdf
+
         document = self.books.get(book)
         if document is None:
             for old in self.books.values():
@@ -345,12 +367,13 @@ class App:
         self._settings()
         self._footer()
         self.language.trace_add("write", self.check_ocr)
-        self.check_ocr()
-        self.refresh_drives()
         self._show_pages_placeholder("Add a PDF to see its pages.")
         self._show_preview_placeholder("Convert a PDF to see how it will look on a six-inch reader.")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<Destroy>", self._destroyed, add="+")
+        # Look for Tesseract and Kobo drives once the window is up, not before its first draw.
+        # A timer, not after_idle: Tk draws the window in idle callbacks that run before timers.
+        self.startup_id = root.after(STARTUP_DELAY_MS, self._after_first_draw)
         self.after_id = root.after(40, self.poll)
 
     # Layout -----------------------------------------------------------------
@@ -858,6 +881,8 @@ class App:
             self.drive_choice.set(labels[0] if labels else NO_KOBO)
 
     def options(self):
+        from .convert import ConvertOptions
+
         return ConvertOptions(mode=LAYOUT[self.layout.get()], direction=DIRECTION[self.direction.get()],
                               ocr="auto" if self.ocr.get() else "off", ocr_lang=self.language.get(),
                               grayscale=not self.color.get(), kepub=self.kepub.get())
@@ -1010,7 +1035,24 @@ class App:
         if event.widget is self.root:
             self.shutdown()
 
+    def _after_first_draw(self):
+        """Run the start-up checks on the UI thread once the window has been drawn."""
+        self.startup_id = None
+        try:
+            if not self.root.winfo_exists():
+                return
+            self.check_ocr()
+            self.refresh_drives()
+        except tk.TclError:
+            pass  # The window closed before the checks ran.
+
     def shutdown(self):
+        if self.startup_id is not None:
+            try:
+                self.root.after_cancel(self.startup_id)
+            except tk.TclError:
+                pass
+            self.startup_id = None
         if self.after_id is not None:
             try:
                 self.root.after_cancel(self.after_id)

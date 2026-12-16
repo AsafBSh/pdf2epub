@@ -8,12 +8,29 @@ HERE = Path(SPECPATH)
 ROOT = HERE.parent
 ICON = str(ROOT / "build" / "pdf2epub.ico")
 DATAS = collect_data_files("customtkinter")
-EXCLUDES = ["pytest", "_pytest"]
+EXCLUDES = [
+    # Test tools.
+    "pytest", "_pytest",
+    # PyMuPDF's optional layout analyser (ONNX models). The converter calls find_tables(use_layout=False).
+    "pymupdf.layout", "pymupdf4llm", "onnxruntime",
+    # Pulled in only by optional imports in Pillow and the layout package; never imported at run time.
+    "numpy", "yaml", "_yaml", "psutil",
+]
+# Data the program never reads: the layout models and MuPDF's C headers and .lib files.
+DROP_PREFIXES = ("pymupdf/layout/", "pymupdf/mupdf-devel/")
+
+
+def keep(entries):
+    return [entry for entry in entries
+            if not entry[0].replace("\\", "/").lower().startswith(DROP_PREFIXES)]
 
 
 def analysis(script):
-    return Analysis([str(HERE / script)], pathex=[str(ROOT)], datas=DATAS, excludes=EXCLUDES,
-                    noarchive=False)
+    result = Analysis([str(HERE / script)], pathex=[str(ROOT)], datas=DATAS, excludes=EXCLUDES,
+                      noarchive=False)
+    result.datas = keep(result.datas)
+    result.binaries = keep(result.binaries)
+    return result
 
 
 window = analysis("launch_window.py")
